@@ -143,3 +143,131 @@ pub fn signer_from_key(private_key: &str) -> Result<PrivateKeySigner> {
         .parse::<PrivateKeySigner>()
         .context("invalid private key")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::types::{CancelWire, LimitOrderType, LimitTif, OrderTypeWire, OrderWire};
+
+    /// Well-known throwaway test key (also used by hyperliquid-python-sdk tests).
+    /// Never fund this address.
+    const TEST_KEY: &str = "0x0123456789012345678901234567890123456789012345678901234567890123";
+    const NONCE: u64 = 1234567890123;
+    const VAULT: &str = "0x1719884eb866cb12b2287399b15f7db5e7d775ea";
+
+    // Expected values below were generated with the official hyperliquid-python-sdk
+    // (hyperliquid.utils.signing.action_hash / sign_l1_action) for the identical
+    // action, nonce, and key — cross-SDK vectors, not self-referential golden values.
+
+    fn order_action() -> ExchangeAction {
+        ExchangeAction::Order {
+            orders: vec![OrderWire {
+                a: 0,
+                b: true,
+                p: "29792".into(),
+                s: "0.1".into(),
+                r: false,
+                t: OrderTypeWire::Limit(LimitOrderType {
+                    limit: LimitTif { tif: "Gtc".into() },
+                }),
+                c: None,
+            }],
+            grouping: "na".into(),
+            builder: None,
+        }
+    }
+
+    fn cancel_action() -> ExchangeAction {
+        ExchangeAction::Cancel {
+            cancels: vec![CancelWire { a: 0, o: 91490942 }],
+        }
+    }
+
+    #[test]
+    fn action_hash_matches_python_sdk() {
+        let hash = action_hash(&order_action(), None, NONCE).unwrap();
+        assert_eq!(
+            format!("0x{}", hex::encode(hash)),
+            "0xa790a7887afc0fab20def868d03fbd78fecf8b63343dac4f9157e169947e715e"
+        );
+    }
+
+    #[test]
+    fn action_hash_with_vault_matches_python_sdk() {
+        let hash = action_hash(&order_action(), Some(VAULT), NONCE).unwrap();
+        assert_eq!(
+            format!("0x{}", hex::encode(hash)),
+            "0x99745b5f8bb783fd1d069218d41efa4c5926224a68c99abc91ddf6ea9421b819"
+        );
+    }
+
+    #[test]
+    fn action_hash_is_nonce_sensitive() {
+        let h1 = action_hash(&order_action(), None, NONCE).unwrap();
+        let h2 = action_hash(&order_action(), None, NONCE + 1).unwrap();
+        assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn action_hash_rejects_malformed_vault_address() {
+        assert!(action_hash(&order_action(), Some("0xdeadbeef"), NONCE).is_err());
+        assert!(action_hash(&order_action(), Some("not-an-address"), NONCE).is_err());
+    }
+
+    #[tokio::test]
+    async fn mainnet_order_signature_matches_python_sdk() {
+        let signer = signer_from_key(TEST_KEY).unwrap();
+        let sig = sign_l1_action(&signer, &order_action(), None, NONCE, true)
+            .await
+            .unwrap();
+        assert_eq!(sig.r, "0xdf0c9ac6f147c22a98411a9577f83c0f18e485988c12ceb8403fb01a8911277e");
+        assert_eq!(sig.s, "0x141519b6ae7b69863817c0dfbb8ca09e92d9a12f2a2db97cf8e0b36b56493141");
+        assert_eq!(sig.v, 27);
+    }
+
+    #[tokio::test]
+    async fn testnet_signature_uses_different_phantom_source() {
+        let signer = signer_from_key(TEST_KEY).unwrap();
+        let sig = sign_l1_action(&signer, &order_action(), None, NONCE, false)
+            .await
+            .unwrap();
+        // source "b" instead of "a" — must not equal the mainnet signature
+        assert_eq!(sig.r, "0x905edb48366290df9e8022dc6d8154b5f1218ed57a4faba4d3930104c95612bb");
+        assert_eq!(sig.s, "0x7aacdad0f0a24c746aba82ab20b614b9c06fd2880495b85080ff891064d6cca9");
+        assert_eq!(sig.v, 27);
+    }
+
+    #[tokio::test]
+    async fn cancel_signature_matches_python_sdk() {
+        let signer = signer_from_key(TEST_KEY).unwrap();
+        let hash = action_hash(&cancel_action(), None, NONCE).unwrap();
+        assert_eq!(
+            format!("0x{}", hex::encode(hash)),
+            "0x6b369b806fbd37e06a58aa3776a2580ed4bdc88a1c99a83a4b757ff998e615d4"
+        );
+        let sig = sign_l1_action(&signer, &cancel_action(), None, NONCE, true)
+            .await
+            .unwrap();
+        // s is zero-padded to 32 bytes; the python SDK strips the leading zero
+        assert_eq!(sig.r, "0x9c931c1ae54124f5145f4317574eb50341c8c8193aeb6b72cacfcac63a0c9f5e");
+        assert_eq!(sig.s, "0x0fe9bfcd1bffdec41dd2e9490a38edf1cd327b8cb3b20ccddc677101a9418253");
+        assert_eq!(sig.v, 28);
+    }
+
+    #[test]
+    fn signer_from_key_accepts_prefixed_and_bare_hex() {
+        let with_prefix = signer_from_key(TEST_KEY).unwrap();
+        let without_prefix = signer_from_key(TEST_KEY.strip_prefix("0x").unwrap()).unwrap();
+        assert_eq!(with_prefix.address(), without_prefix.address());
+        assert_eq!(
+            with_prefix.address().to_string(),
+            "0x14791697260E4c9A71f18484C9f997B308e59325"
+        );
+    }
+
+    #[test]
+    fn signer_from_key_rejects_garbage() {
+        assert!(signer_from_key("0xnotakey").is_err());
+        assert!(signer_from_key("").is_err());
+    }
+}
