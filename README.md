@@ -1,5 +1,7 @@
 # hl-cli
 
+[![CI](https://github.com/013Meta/hyperliquid-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/013Meta/hyperliquid-tui/actions/workflows/ci.yml)
+
 High-performance terminal for trading on [Hyperliquid](https://hyperliquid.xyz), built in Rust.
 
 ```
