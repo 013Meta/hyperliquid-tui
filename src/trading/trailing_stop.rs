@@ -1,5 +1,5 @@
-//! ATR-based trailing stop engine.
-//! Direct port of your Python TrailingStop class.
+//! ATR-based trailing stop engine with optional hard stop-loss and
+//! breakeven promotion.
 
 /// Tracks an ATR-based trailing stop for an open position.
 #[derive(Debug, Clone)]
@@ -213,5 +213,62 @@ mod tests {
         assert!(!ts.is_triggered(95.0));
         assert!(ts.is_triggered(90.0));
         assert!(ts.is_triggered(85.0));
+    }
+
+    #[test]
+    fn hard_sl_sits_inside_trail_and_never_moves() {
+        // trail = 100 - 5*3 = 85, hard SL = 100 - 5*1.5 = 92.5
+        let mut ts = TrailingStop::with_risk(
+            "BTC".into(), Direction::Long, 100.0, 5.0, 3.0, 1.5, 0.0,
+        );
+        assert_eq!(ts.hard_sl, Some(92.5));
+        assert!(ts.is_triggered(92.0)); // hard SL fires before the trail
+        ts.update(120.0);
+        assert_eq!(ts.hard_sl, Some(92.5)); // trail moved, hard SL did not
+    }
+
+    #[test]
+    fn hard_sl_short_direction() {
+        let ts = TrailingStop::with_risk(
+            "BTC".into(), Direction::Short, 100.0, 5.0, 3.0, 1.5, 0.0,
+        );
+        assert_eq!(ts.hard_sl, Some(107.5));
+        assert!(ts.is_triggered(108.0));
+        assert!(!ts.is_triggered(105.0));
+    }
+
+    #[test]
+    fn breakeven_promotes_long_stop_to_entry() {
+        // trail starts at 90; breakeven threshold 1%
+        let mut ts = TrailingStop::with_risk(
+            "BTC".into(), Direction::Long, 100.0, 5.0, 2.0, 0.0, 1.0,
+        );
+        ts.update(100.5); // +0.5% — below threshold
+        assert!(!ts.breakeven_triggered);
+        assert_eq!(ts.trail_level, 90.5);
+
+        ts.update(101.0); // +1.0% — breakeven fires
+        assert!(ts.breakeven_triggered);
+        assert!(ts.trail_level >= 100.0);
+    }
+
+    #[test]
+    fn breakeven_promotes_short_stop_to_entry() {
+        let mut ts = TrailingStop::with_risk(
+            "BTC".into(), Direction::Short, 100.0, 5.0, 2.0, 0.0, 1.0,
+        );
+        ts.update(99.0); // -1% move in our favor
+        assert!(ts.breakeven_triggered);
+        assert!(ts.trail_level <= 100.0);
+    }
+
+    #[test]
+    fn pnl_pct_signs() {
+        let long = TrailingStop::new("BTC".into(), Direction::Long, 100.0, 5.0, 2.0);
+        assert!(long.unrealized_pnl_pct(110.0) > 0.0);
+        assert!(long.unrealized_pnl_pct(90.0) < 0.0);
+        let short = TrailingStop::new("BTC".into(), Direction::Short, 100.0, 5.0, 2.0);
+        assert!(short.unrealized_pnl_pct(90.0) > 0.0);
+        assert!(short.unrealized_pnl_pct(110.0) < 0.0);
     }
 }
